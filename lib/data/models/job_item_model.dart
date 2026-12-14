@@ -42,6 +42,7 @@ class JobItemModel {
         0.0;
     // Use API-provided subtotal directly; formula varies (area_size * qty * price etc.)
     final subtotal = (json['subtotal'] as num?)?.toDouble() ??
+        (json['total_price'] as num?)?.toDouble() ??
         (json['estimated_price'] as num?)?.toDouble() ??
         quantity * price;
     return JobItemModel(

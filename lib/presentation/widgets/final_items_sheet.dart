@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,12 +8,88 @@ import 'package:yb_staff_app/core/constants/app_strings.dart';
 import 'package:yb_staff_app/core/theme/app_colors.dart';
 import 'package:yb_staff_app/core/theme/app_spacing.dart';
 import 'package:yb_staff_app/core/utils/currency_formatter.dart';
+import 'package:yb_staff_app/core/utils/item_formatter.dart';
 import 'package:yb_staff_app/domain/entities/job.dart';
 import 'package:yb_staff_app/domain/entities/job_item.dart';
 import 'package:yb_staff_app/domain/entities/service_item.dart';
 import 'package:yb_staff_app/presentation/providers/catalog_provider.dart';
 import 'package:yb_staff_app/core/widgets/app_toast.dart';
 import 'package:yb_staff_app/presentation/widgets/confirm_dialog.dart';
+
+@visibleForTesting
+Map<String, dynamic> serializeFinalItemPayload({
+  required int? catalogId,
+  required int? serviceItemId,
+  required String? serviceType,
+  required List<String> fallbackServices,
+  required String name,
+  String? subItemName,
+  String? itemDescription,
+  String? unit,
+  required double unitPrice,
+  required double quantity,
+  double? areaSize,
+  required double subtotal,
+  String? notes,
+}) {
+  final u = unit?.toLowerCase() ?? '';
+  final isArea = u.contains('m2') ||
+      u.contains('m²') ||
+      u == 'm' ||
+      u.contains('meter') ||
+      (areaSize != null && areaSize > 0);
+
+  final resolvedServiceItemId = catalogId ?? serviceItemId;
+  final resolvedServiceType = (serviceType?.trim().isNotEmpty ?? false)
+      ? serviceType!.trim()
+      : (fallbackServices.isNotEmpty ? fallbackServices.first.trim() : '');
+
+  final map = <String, dynamic>{
+    if (resolvedServiceItemId != null && resolvedServiceItemId > 0)
+      'service_item_id': resolvedServiceItemId,
+    if (resolvedServiceType.isNotEmpty) 'service_type': resolvedServiceType,
+    'item_name': name.trim(),
+    'sub_item_name': subItemName,
+    'description': itemDescription,
+    'unit': unit,
+    'unit_price': unitPrice,
+    'final_price': unitPrice,
+    'subtotal': subtotal,
+    'selected': true,
+    'notes': notes ?? '',
+  };
+
+  if (isArea) {
+    map['area_size'] = quantity;
+  } else {
+    map['quantity'] = quantity % 1 == 0 ? quantity.toInt() : quantity;
+  }
+
+  return map;
+}
+
+@visibleForTesting
+String? validateFinalItemsBeforeSubmit({
+  required List<double> quantities,
+  required double subtotal,
+  required double discountAmount,
+  required double downPayment,
+}) {
+  if (quantities.isEmpty) {
+    return 'Minimal satu item akhir harus dipilih.';
+  }
+  if (quantities.any((q) => q <= 0)) {
+    return 'Jumlah atau ukuran setiap item harus lebih dari 0.';
+  }
+  if (discountAmount > subtotal) {
+    return 'Diskon tidak boleh melebihi subtotal.';
+  }
+  final finalTotal = subtotal - discountAmount;
+  if (downPayment > finalTotal) {
+    return 'Uang muka (DP) tidak boleh melebihi total akhir.';
+  }
+  return null;
+}
 
 typedef FinalItemsSubmitCallback = Future<void> Function(
   List<Map<String, dynamic>> items,
@@ -55,7 +133,6 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   String _searchQuery = '';
 
   final List<_ItemEntry> _items = [];
-  final Set<int> _selectedCatalogIds = {};
 
   final _notesCtrl = TextEditingController();
   bool _isSubmitting = false;
@@ -70,9 +147,16 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
 
   double get _discountAmount =>
       double.tryParse(_discountNominalCtrl.text.replaceAll('.', '')) ?? 0;
-  double get _dpAmount => widget.job.minimumPayment ?? widget.job.downPayment;
-  double get _finalTotal =>
-      (_subtotal - _discountAmount).clamp(0.0, double.infinity);
+  double get _dpAmount => widget.job.downPayment;
+  double? get _minimumPayment =>
+      (widget.job.minimumPayment != null && widget.job.minimumPayment! > 0)
+          ? widget.job.minimumPayment
+          : null;
+  double get _finalTotal {
+    final base = (_subtotal - _discountAmount).clamp(0.0, double.infinity);
+    final minPay = _minimumPayment;
+    return minPay != null ? math.max(base, minPay) : base;
+  }
   double get _outstandingAmount =>
       (_finalTotal - _dpAmount).clamp(0.0, double.infinity);
 
@@ -88,18 +172,16 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   @override
   void initState() {
     super.initState();
+    _selectedServiceType = _resolveDefaultServiceType();
     final sourceItems = widget.job.finalItems.isNotEmpty
         ? widget.job.finalItems
         : widget.job.items;
 
     for (final item in sourceItems) {
-      final entry = _ItemEntry.fromJobItem(item);
-      _items.add(entry);
-      if (entry.catalogId != null) {
-        _selectedCatalogIds.add(entry.catalogId!);
-      }
+      _items.add(
+        _ItemEntry.fromJobItem(item, fallbackServiceType: _selectedServiceType),
+      );
     }
-    _selectedServiceType = _resolveDefaultServiceType();
 
     if (widget.job.finalItems.isNotEmpty) {
       _showPrefilledBanner = false;
@@ -144,18 +226,30 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
     return kServiceTypes.first.key;
   }
 
+  bool _isCatalogSelected(int catalogId, String serviceType) {
+    final targetKey = normalizeServiceTypeKey(serviceType);
+    return _items.any(
+      (e) =>
+          e.catalogId == catalogId &&
+          normalizeServiceTypeKey(e.serviceType) == targetKey,
+    );
+  }
+
   void _removeItem(int index) {
     final entry = _items[index];
-    final catalogId = entry.catalogId;
     setState(() {
       _items.removeAt(index);
-      if (catalogId != null) _selectedCatalogIds.remove(catalogId);
     });
     entry.dispose();
   }
 
   void _removeFromCatalog(int catalogId, {bool showToast = true}) {
-    final index = _items.indexWhere((e) => e.catalogId == catalogId);
+    final targetKey = normalizeServiceTypeKey(_selectedServiceType);
+    final index = _items.indexWhere(
+      (e) =>
+          e.catalogId == catalogId &&
+          normalizeServiceTypeKey(e.serviceType) == targetKey,
+    );
     if (index >= 0) {
       _removeItem(index);
       if (showToast && mounted) {
@@ -166,8 +260,9 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   }
 
   void _addFromCatalog(ServiceItem item) {
-    if (_selectedCatalogIds.contains(item.id)) return;
-    
+    final targetServiceType = _selectedServiceType;
+    if (_isCatalogSelected(item.id, targetServiceType)) return;
+
     showDialog(
       context: context,
       builder: (ctx) => ConfirmDialog(
@@ -186,14 +281,14 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
             children: [
               Text(item.name, style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold, color: const Color(0xFF166534))),
               const SizedBox(height: 4),
-              Text('${CurrencyFormatter.format(item.price)} / ${item.unit ?? 'item'}', style: GoogleFonts.plusJakartaSans(color: const Color(0xFF15803D))),
+              Text('${CurrencyFormatter.format(item.price)} / ${item.unit ?? 'item'} • ${serviceTypeLabel(targetServiceType)}', style: GoogleFonts.plusJakartaSans(color: const Color(0xFF15803D))),
             ],
           ),
         ),
         onConfirm: () {
           Navigator.pop(ctx);
+          if (_isCatalogSelected(item.id, targetServiceType)) return;
           setState(() {
-            _selectedCatalogIds.add(item.id);
             _items.add(_ItemEntry(
               catalogId: item.id,
               name: item.name,
@@ -203,7 +298,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
               notes: null,
               unitPrice: item.price,
               unit: item.unit,
-              serviceType: _selectedServiceType,
+              serviceType: targetServiceType,
               initialQty: 1,
             ));
           });
@@ -233,7 +328,22 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
     return total;
   }
 
+  bool _validateBeforeSubmit() {
+    final error = validateFinalItemsBeforeSubmit(
+      quantities: _items.map((e) => e.quantity).toList(),
+      subtotal: _subtotal,
+      discountAmount: _discountAmount,
+      downPayment: _dpAmount,
+    );
+    if (error != null) {
+      AppToast.show(context, error, type: ToastType.error);
+      return false;
+    }
+    return true;
+  }
+
   void _showSubmitConfirmation() {
+    if (!_validateBeforeSubmit()) return;
     final isEditing = widget.job.finalItems.isNotEmpty ||
         widget.job.status == JobStatus.waitingFinalItems ||
         widget.job.status == JobStatus.invoiceGenerated ||
@@ -371,42 +481,30 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   }
 
   Future<void> _submit() async {
-    if (_items.isEmpty) return;
+    if (!_validateBeforeSubmit()) return;
     final validItems = _items;
 
     setState(() => _isSubmitting = true);
     try {
-      final payload = validItems.map((e) {
-        final u = e.unit?.toLowerCase() ?? '';
-        final isArea = u.contains('m2') ||
-            u.contains('m²') ||
-            u == 'm' ||
-            u.contains('meter') ||
-            (e.areaSize != null && e.areaSize! > 0);
-
-        final map = <String, dynamic>{
-          'service_item_id': e.catalogId ?? e.serviceItemId,
-          'service_type': e.serviceType ??
-              (widget.job.services.isNotEmpty ? widget.job.services.first : ''),
-          'item_name': e.name.trim(),
-          'sub_item_name': e.subItemName,
-          'description': e.itemDescription,
-          'unit': e.unit,
-          'unit_price': e.unitPrice,
-          'final_price': e.unitPrice,
-          'subtotal': e.subtotal,
-          'selected': true,
-          'notes': e.notes ?? '',
-        };
-
-        if (isArea) {
-          map['area_size'] = e.quantity;
-        } else {
-          map['quantity'] = e.quantity.toInt();
-        }
-
-        return map;
-      }).toList();
+      final payload = validItems
+          .map(
+            (e) => serializeFinalItemPayload(
+              catalogId: e.catalogId,
+              serviceItemId: e.serviceItemId,
+              serviceType: e.serviceType,
+              fallbackServices: widget.job.services,
+              name: e.name,
+              subItemName: e.subItemName,
+              itemDescription: e.itemDescription,
+              unit: e.unit,
+              unitPrice: e.unitPrice,
+              quantity: e.quantity,
+              areaSize: e.areaSize,
+              subtotal: e.subtotal,
+              notes: e.notes,
+            ),
+          )
+          .toList();
       final notes = _notesCtrl.text.trim();
       final discountType = _selectedPercent > 0
           ? 'percentage'
@@ -419,7 +517,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
         notes.isEmpty ? null : notes,
         discountType,
         discountValue,
-        widget.job.minimumPayment ?? widget.job.downPayment,
+        widget.job.downPayment,
       );
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
@@ -910,7 +1008,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   }
 
   Widget _buildCatalogTile(ServiceItem item) {
-    final isSelected = _selectedCatalogIds.contains(item.id);
+    final isSelected = _isCatalogSelected(item.id, _selectedServiceType);
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: GestureDetector(
@@ -1077,14 +1175,23 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (item.description != null)
+                    if ((item.serviceType != null &&
+                            item.serviceType!.trim().isNotEmpty) ||
+                        (item.description != null &&
+                            item.description!.trim().isNotEmpty))
                       Text(
-                        item.description!,
+                        (item.serviceType != null &&
+                                item.serviceType!.trim().isNotEmpty)
+                            ? serviceTypeLabel(item.serviceType!)
+                            : item.description!.trim(),
                         style: GoogleFonts.plusJakartaSans(
                             fontSize: 11, color: AppColors.textHint),
                       ),
                     Text(
-                      item.name,
+                      ItemFormatter.formatItemTitle(
+                        name: item.name,
+                        category: item.itemDescription ?? item.description,
+                      ),
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -1147,7 +1254,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   }
 
   Widget _buildQtyStepper(_ItemEntry item, int index) {
-    final canDecrement = item.quantity > 1;
+    final canDecrement = item.quantity > 0.5;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1421,7 +1528,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   // ── DP section ────────────────────────────────────────────────────────────
 
   Widget _buildDpSection() {
-    final minimumPayment = widget.job.minimumPayment ?? widget.job.downPayment;
+    final downPayment = widget.job.downPayment;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
@@ -1451,7 +1558,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
               border: Border.all(color: const Color(0xFFD1D5DB)),
             ),
             child: Text(
-              '${AppStrings.rpPrefix} ${CurrencyFormatter.format(minimumPayment).replaceAll('Rp', '').trim()}',
+              '${AppStrings.rpPrefix} ${CurrencyFormatter.format(downPayment).replaceAll('Rp', '').trim()}',
               style: GoogleFonts.plusJakartaSans(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
@@ -1500,6 +1607,7 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
   Widget _buildPricingSummary() {
     final subtotal = _subtotal;
     final discount = _discountAmount;
+    final minimumPayment = _minimumPayment;
     final total = _finalTotal;
     final dp = _dpAmount;
     final outstanding = _outstandingAmount;
@@ -1521,6 +1629,11 @@ class _FinalItemsSheetState extends ConsumerState<FinalItemsSheet> {
             '- ${CurrencyFormatter.format(discount)}',
             valueColor: const Color(0xFFEF4444),
           ),
+          if (minimumPayment != null)
+            _summaryRow(
+              AppStrings.minimumPaymentLabel,
+              CurrencyFormatter.format(minimumPayment),
+            ),
           const Divider(height: AppSpacing.lg, color: Color(0xFFBBF7D0)),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1710,20 +1823,27 @@ class _ItemEntry {
               : initialQty.toString(),
         );
 
-  factory _ItemEntry.fromJobItem(JobItem item) => _ItemEntry(
-        catalogId: int.tryParse(item.serviceItemId ?? ''),
-        serviceItemId: int.tryParse(item.serviceItemId ?? ''),
-        name: item.name,
-        subItemName: item.subItemName,
-        itemDescription: item.description,
-        description: item.notes ?? item.description,
-        notes: item.notes,
-        unitPrice: item.price,
-        unit: item.unit,
-        areaSize: item.areaSize,
-        serviceType: item.serviceType,
-        initialQty: item.quantity,
-      );
+  factory _ItemEntry.fromJobItem(
+    JobItem item, {
+    String? fallbackServiceType,
+  }) {
+    final normalizedType = normalizeServiceTypeKey(item.serviceType);
+    return _ItemEntry(
+      catalogId: int.tryParse(item.serviceItemId ?? ''),
+      serviceItemId: int.tryParse(item.serviceItemId ?? ''),
+      name: item.name,
+      subItemName: item.subItemName,
+      itemDescription: item.description,
+      description: item.notes ?? item.description,
+      notes: item.notes,
+      unitPrice: item.price,
+      unit: item.unit,
+      areaSize: item.areaSize,
+      serviceType:
+          normalizedType.isNotEmpty ? normalizedType : fallbackServiceType,
+      initialQty: item.quantity,
+    );
+  }
 
   final int? catalogId;
   final int? serviceItemId;
@@ -1741,13 +1861,16 @@ class _ItemEntry {
   double get quantity => double.tryParse(qtyController.text) ?? 0;
   double get subtotal => quantity * unitPrice;
 
+  static const double _qtyStep = 0.5;
+
   void increment() {
-    final q = quantity + 1;
+    final q = ((quantity + _qtyStep) * 10).round() / 10;
     qtyController.text = q % 1 == 0 ? q.toInt().toString() : q.toString();
   }
 
   void decrement() {
-    final q = (quantity - 1).clamp(0.5, double.infinity);
+    final q = (((quantity - _qtyStep) * 10).round() / 10)
+        .clamp(_qtyStep, double.infinity);
     qtyController.text = q % 1 == 0 ? q.toInt().toString() : q.toString();
   }
 

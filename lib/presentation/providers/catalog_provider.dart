@@ -19,10 +19,57 @@ const kServiceTypes = <({String key, String label})>[
 
 /// Returns the display label for a service type key.
 String serviceTypeLabel(String key) {
+  final normalized = normalizeServiceTypeKey(key);
   for (final t in kServiceTypes) {
-    if (t.key == key) return t.label;
+    if (t.key == normalized) return t.label;
   }
   return key;
+}
+
+/// Normalizes a service type key or display label (e.g. 'HydroVacuum Plus')
+/// into its canonical backend key (e.g. 'deep_vacuum').
+String normalizeServiceTypeKey(String? raw) {
+  final trimmed = raw?.trim() ?? '';
+  if (trimmed.isEmpty) return '';
+  final lower = trimmed.toLowerCase();
+  final underscored = lower.replaceAll(' ', '_');
+  for (final t in kServiceTypes) {
+    if (t.key == underscored || t.key == lower || t.label.toLowerCase() == lower) {
+      return t.key;
+    }
+  }
+  return underscored;
+}
+
+/// Collects distinct service type keys across order-level and item-level sources,
+/// matching the web normalizer's `collectServiceTypes` behavior.
+List<String> collectServiceTypes({
+  List<String> baseServices = const [],
+  String? primaryService,
+  Iterable<String?> itemServiceTypes = const [],
+}) {
+  final result = <String>[];
+  final seen = <String>{};
+
+  void addRaw(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return;
+    for (final part in raw.split(',')) {
+      final trimmed = part.trim();
+      if (trimmed.isEmpty) continue;
+      final key = normalizeServiceTypeKey(trimmed);
+      if (key.isEmpty || !seen.add(key)) continue;
+      result.add(key);
+    }
+  }
+
+  for (final s in baseServices) {
+    addRaw(s);
+  }
+  addRaw(primaryService);
+  for (final s in itemServiceTypes) {
+    addRaw(s);
+  }
+  return result;
 }
 
 /// Fetch and flatten catalog items for a given service type key.

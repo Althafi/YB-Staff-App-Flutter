@@ -159,6 +159,7 @@ class Job {
     String? power,
     double? discount,
     String? discountType,
+    bool clearDiscountType = false,
     double? discountValue,
     double? downPayment,
     double? outstandingBalance,
@@ -199,7 +200,8 @@ class Job {
       region: region ?? this.region,
       power: power ?? this.power,
       discount: discount ?? this.discount,
-      discountType: discountType ?? this.discountType,
+      discountType:
+          clearDiscountType ? null : (discountType ?? this.discountType),
       discountValue: discountValue ?? this.discountValue,
       downPayment: downPayment ?? this.downPayment,
       outstandingBalance: outstandingBalance ?? this.outstandingBalance,
