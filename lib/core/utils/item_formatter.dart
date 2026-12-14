@@ -1,4 +1,28 @@
 class ItemFormatter {
+  static final RegExp _sizeOnlyPrefix = RegExp(
+    r'^(super\s+king|king|queen|single\b(?!\s+stool)|all\s+size)\b',
+    caseSensitive: false,
+  );
+
+  /// Prefixes size-only item names (e.g. `King (1.8x2m)`, `All Size`) with their
+  /// category (`Matras`, `Kasur Pelapis / Topper`) so identical sizes across
+  /// categories remain distinguishable without adding an extra subtitle line.
+  static String formatItemTitle({
+    required String name,
+    String? category,
+  }) {
+    final cleanName = name.trim();
+    final cleanCategory = category?.trim() ?? '';
+    if (cleanCategory.isEmpty) return cleanName;
+    if (cleanName.toLowerCase().contains(cleanCategory.toLowerCase())) {
+      return cleanName;
+    }
+    if (_sizeOnlyPrefix.hasMatch(cleanName)) {
+      return '$cleanCategory - $cleanName';
+    }
+    return cleanName;
+  }
+
   static String formatQuantityLabel({
     required double quantity,
     double? areaSize,
@@ -22,6 +46,21 @@ class ItemFormatter {
     }
     
     return '$numberStr $displayUnit';
+  }
+
+  static String formatServiceQuantitySubtitle({
+    String? serviceLabel,
+    required double quantity,
+    double? areaSize,
+    String? unit,
+  }) {
+    final qty = formatQuantityLabel(
+      quantity: quantity,
+      areaSize: areaSize,
+      unit: unit,
+    );
+    final label = serviceLabel?.trim() ?? '';
+    return label.isNotEmpty ? '$label - $qty' : qty;
   }
 
   static String _formatUnitText(String unit) {

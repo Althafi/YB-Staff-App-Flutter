@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:yb_staff_app/core/constants/app_strings.dart';
@@ -7,10 +8,13 @@ import 'package:yb_staff_app/core/theme/app_spacing.dart';
 import 'package:yb_staff_app/core/utils/currency_formatter.dart';
 import 'package:yb_staff_app/core/utils/date_formatter.dart';
 import 'package:yb_staff_app/core/utils/item_formatter.dart';
+import 'package:yb_staff_app/core/utils/job_pricing.dart';
 import 'package:yb_staff_app/domain/entities/job.dart';
 import 'package:yb_staff_app/domain/entities/job_item.dart';
+import 'package:yb_staff_app/presentation/providers/catalog_provider.dart';
+import 'package:yb_staff_app/presentation/providers/jobs_provider.dart';
 
-class JobDetailSheet extends StatefulWidget {
+class JobDetailSheet extends ConsumerStatefulWidget {
   const JobDetailSheet({super.key, required this.job});
 
   final Job job;
@@ -25,10 +29,10 @@ class JobDetailSheet extends StatefulWidget {
   }
 
   @override
-  State<JobDetailSheet> createState() => _JobDetailSheetState();
+  ConsumerState<JobDetailSheet> createState() => _JobDetailSheetState();
 }
 
-class _JobDetailSheetState extends State<JobDetailSheet> {
+class _JobDetailSheetState extends ConsumerState<JobDetailSheet> {
   late bool _isEstimasiExpanded;
 
   @override
@@ -37,8 +41,20 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
     _isEstimasiExpanded = widget.job.finalItems.isEmpty;
   }
 
+  Job _resolveLiveJob() {
+    final selectedDate = ref.watch(selectedDateProvider);
+    final jobs = ref.watch(jobsByDateProvider(selectedDate)).valueOrNull;
+    if (jobs != null) {
+      for (final j in jobs) {
+        if (j.id == widget.job.id) return j;
+      }
+    }
+    return widget.job;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final job = _resolveLiveJob();
     return DraggableScrollableSheet(
       initialChildSize: 0.9,
       minChildSize: 0.5,
@@ -113,7 +129,7 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
                       _buildStatusSection(),
                       _buildNotesSection(),
                       _buildPhotosSection(),
-                      _buildPricingSection(),
+                      _buildPricingSection(job),
                       const SizedBox(height: AppSpacing.xxl),
                     ],
                   ),
@@ -320,30 +336,27 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
     );
   }
 
-  Widget _buildPricingSection() {
-    final job = widget.job;
-
+  Widget _buildPricingSection(Job job) {
     final hasFinalItems = job.finalItems.isNotEmpty &&
         (job.status == JobStatus.waitingFinalItems ||
             job.status == JobStatus.invoiceGenerated ||
             job.status == JobStatus.completed);
 
-    final subtotal = job.subtotalPrice > 0
-        ? job.subtotalPrice
-        : (hasFinalItems ? job.finalItems : job.items)
-            .fold(0.0, (s, i) => s + i.subtotal);
-    final discount = job.discount;
-    final total =
-        job.finalTotalPrice > 0 ? job.finalTotalPrice : subtotal - discount;
-    final downPayment = job.downPayment;
-    final outstanding = job.outstandingBalance;
+    final pricing = computeJobPricing(job, useFinalItems: hasFinalItems);
+    final subtotal = pricing.subtotal;
+    final discount = pricing.discount;
+    final minimumPayment = pricing.minimumPayment;
+    final total = pricing.total;
+    final downPayment = pricing.downPayment;
+    final outstanding = pricing.outstanding;
 
-    final discountLabel = _discountLabel();
+    final discountLabel = _discountLabel(job);
+    final fallbackService = job.services.isNotEmpty ? job.services.first : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (job.isHourly && job.hourlyDetails != null) _buildHourlySummary(),
+        if (job.isHourly && job.hourlyDetails != null) _buildHourlySummary(job),
 
         // ── 1. Estimasi Item ───────────────────────────────────────────────
         if (job.items.isNotEmpty)
@@ -390,7 +403,10 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
                                   ),
                                 )
                               ]
-                            : job.items.map((item) => _itemRow(item)).toList(),
+                            : job.items
+                                .map((item) => _itemRow(item,
+                                    fallbackServiceType: fallbackService))
+                                .toList(),
                       ),
                     )
                   : Padding(
@@ -418,7 +434,8 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
                               ),
                             )
                           else
-                            ...job.items.map((item) => _itemRow(item)),
+                            ...job.items.map((item) => _itemRow(item,
+                                fallbackServiceType: fallbackService)),
                         ],
                       ),
                     ),
@@ -430,7 +447,8 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
           _section(
             title: 'Final Item',
             children: [
-              ...job.finalItems.map((item) => _itemRow(item)),
+              ...job.finalItems.map(
+                  (item) => _itemRow(item, fallbackServiceType: fallbackService)),
             ],
           ),
 
@@ -462,6 +480,9 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
                     CurrencyFormatter.format(subtotal)),
                 _priceRow(discountLabel, CurrencyFormatter.format(discount),
                     isDiscount: true),
+                if (minimumPayment != null)
+                  _priceRow(AppStrings.minimumPaymentLabel,
+                      CurrencyFormatter.format(minimumPayment)),
                 const SizedBox(height: AppSpacing.sm),
                 const Divider(height: 1, color: Color(0xFFDDE7E1)),
                 const SizedBox(height: AppSpacing.md),
@@ -520,10 +541,9 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
     );
   }
 
-  String _discountLabel() {
-    if (widget.job.discountType == 'percentage' &&
-        widget.job.discountValue > 0) {
-      return '${AppStrings.discountLabel} (${widget.job.discountValue.toStringAsFixed(widget.job.discountValue % 1 == 0 ? 0 : 1)}%)';
+  String _discountLabel(Job job) {
+    if (job.discountType == 'percentage' && job.discountValue > 0) {
+      return '${AppStrings.discountLabel} (${job.discountValue.toStringAsFixed(job.discountValue % 1 == 0 ? 0 : 1)}%)';
     }
     return AppStrings.discountLabel;
   }
@@ -792,7 +812,19 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
     return digits;
   }
 
-  Widget _itemRow(JobItem item) {
+  Widget _itemRow(JobItem item, {String? fallbackServiceType}) {
+    final rawService = (item.serviceType?.trim().isNotEmpty ?? false)
+        ? item.serviceType!.trim()
+        : (fallbackServiceType?.trim() ?? '');
+    final serviceLabel =
+        rawService.isNotEmpty ? serviceTypeLabel(rawService) : null;
+    final subtitle = ItemFormatter.formatServiceQuantitySubtitle(
+      serviceLabel: serviceLabel,
+      quantity: item.quantity,
+      areaSize: item.areaSize,
+      unit: item.unit,
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
@@ -803,22 +835,24 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  item.name,
+                  ItemFormatter.formatItemTitle(
+                    name: item.name,
+                    category: item.description,
+                  ),
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: AppColors.textPrimary,
                   ),
                 ),
-                if (item.description != null)
-                  Text(
-                    '${item.description} - ${ItemFormatter.formatQuantityLabel(quantity: item.quantity, areaSize: item.areaSize, unit: item.unit)}',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w400,
-                      color: AppColors.textHint,
-                    ),
+                Text(
+                  subtitle,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w400,
+                    color: AppColors.textHint,
                   ),
+                ),
               ],
             ),
           ),
@@ -863,8 +897,7 @@ class _JobDetailSheetState extends State<JobDetailSheet> {
     );
   }
 
-  Widget _buildHourlySummary() {
-    final job = widget.job;
+  Widget _buildHourlySummary(Job job) {
     final hourly = job.hourlyDetails!;
     final report = job.hourlyReport;
     final tarif = hourly.hourlyRateSnapshot;

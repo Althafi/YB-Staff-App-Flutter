@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,9 +10,11 @@ import 'package:yb_staff_app/core/theme/app_typography.dart';
 import 'package:yb_staff_app/core/utils/currency_formatter.dart';
 import 'package:yb_staff_app/core/utils/date_formatter.dart';
 import 'package:yb_staff_app/core/utils/item_formatter.dart';
+import 'package:yb_staff_app/core/utils/job_pricing.dart';
 import 'package:yb_staff_app/domain/entities/job.dart';
 import 'package:yb_staff_app/domain/entities/job_item.dart';
 import 'package:yb_staff_app/domain/entities/hourly_details.dart';
+import 'package:yb_staff_app/presentation/providers/catalog_provider.dart';
 import 'package:yb_staff_app/presentation/widgets/final_items_sheet.dart';
 import 'package:yb_staff_app/presentation/widgets/confirm_dialog.dart';
 import 'package:yb_staff_app/presentation/widgets/hourly_report_sheet.dart';
@@ -84,6 +88,14 @@ class _JobCardState extends State<JobCard> {
     final scheduleText =
         '${DateFormatter.toFull(job.scheduledAt)} - ${DateFormatter.toTime(job.scheduledAt)} WIB - ${_sessionLabel(job.scheduledAt.hour)}';
 
+    final displayServices = collectServiceTypes(
+      baseServices: job.services,
+      itemServiceTypes: [
+        ...job.items.map((e) => e.serviceType),
+        ...job.finalItems.map((e) => e.serviceType),
+      ],
+    );
+
     return Container(
       margin: const EdgeInsets.symmetric(
         horizontal: AppSpacing.lg,
@@ -120,7 +132,7 @@ class _JobCardState extends State<JobCard> {
                         child: Wrap(
                           spacing: AppSpacing.xs,
                           runSpacing: AppSpacing.xs,
-                          children: job.services
+                          children: displayServices
                               .map((s) => _ServiceBadge(label: s))
                               .toList(),
                         ),
@@ -273,18 +285,21 @@ class _JobCardState extends State<JobCard> {
                         ? AppStrings.finalItemsTag
                         : AppStrings.estimatedItemsTag;
                     if (cardItems.isEmpty) return const SizedBox.shrink();
+                    final pricing =
+                        computeJobPricing(job, useFinalItems: showFinal);
                     return Column(
                       children: [
                         const SizedBox(height: AppSpacing.md),
                         _ItemsSection(
                           items: cardItems,
                           title: cardTitle,
-                          discount: job.discount,
+                          discount: pricing.discount,
                           discountType: job.discountType,
                           discountValue: job.discountValue,
-                          downPayment: showFinal ? job.downPayment : 0,
+                          minimumPayment: pricing.minimumPayment,
+                          downPayment: showFinal ? pricing.downPayment : 0,
                           outstandingBalance:
-                              showFinal ? job.outstandingBalance : 0,
+                              showFinal ? pricing.outstanding : 0,
                         ),
                       ],
                     );
@@ -371,6 +386,11 @@ class _ServiceBadge extends StatelessWidget {
         fg: Color(0xFFEA580C),
         display: 'Add On'),
     // Leather / sofa
+    'leather_revive': _ServiceStyle(
+        icon: Icons.chair_rounded,
+        bg: Color(0xFFFEF3C7),
+        fg: Color(0xFFD97706),
+        display: 'Leather Revive'),
     'leather': _ServiceStyle(
         icon: Icons.chair_rounded,
         bg: Color(0xFFFEF3C7),
@@ -398,6 +418,16 @@ class _ServiceBadge extends StatelessWidget {
         fg: Color(0xFF0EA5E9),
         display: 'HydroVacuum'), // sky
     // Laundry / dry wash / cuci standar
+    'premium_dry_wash': _ServiceStyle(
+        icon: Icons.water_drop_outlined,
+        bg: Color(0xFFCFFAFE),
+        fg: Color(0xFF0891B2),
+        display: 'Premium Dry Wash'),
+    'essential_dry_wash': _ServiceStyle(
+        icon: Icons.water_drop_outlined,
+        bg: Color(0xFFE0F2FE),
+        fg: Color(0xFF0284C7),
+        display: 'Essential Dry Wash'),
     'dry': _ServiceStyle(
         icon: Icons.water_drop_outlined,
         bg: Color(0xFFCFFAFE),
@@ -892,6 +922,7 @@ class _ItemsSection extends StatelessWidget {
     this.discount = 0.0,
     this.discountType,
     this.discountValue = 0.0,
+    this.minimumPayment,
     this.downPayment = 0.0,
     this.outstandingBalance = 0.0,
   });
@@ -901,6 +932,7 @@ class _ItemsSection extends StatelessWidget {
   final double discount;
   final String? discountType;
   final double discountValue;
+  final double? minimumPayment;
   final double downPayment;
   final double outstandingBalance;
 
@@ -914,7 +946,11 @@ class _ItemsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subtotal = items.fold(0.0, (sum, item) => sum + item.subtotal);
-    final total = subtotal - discount;
+    final baseTotal =
+        (subtotal - discount).clamp(0.0, double.infinity).toDouble();
+    final total = (minimumPayment != null && minimumPayment! > 0)
+        ? math.max(baseTotal, minimumPayment!)
+        : baseTotal;
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -943,7 +979,7 @@ class _ItemsSection extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      '${item.name} (${ItemFormatter.formatQuantityLabel(quantity: item.quantity, areaSize: item.areaSize, unit: item.unit)})',
+                      '${ItemFormatter.formatItemTitle(name: item.name, category: item.description)} (${ItemFormatter.formatQuantityLabel(quantity: item.quantity, areaSize: item.areaSize, unit: item.unit)})',
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
@@ -974,6 +1010,16 @@ class _ItemsSection extends StatelessWidget {
               '- ${CurrencyFormatter.format(discount)}',
               valueColor: const Color(0xFFEF4444),
             ),
+          ],
+          if (minimumPayment != null && minimumPayment! > 0) ...[
+            if (discount > 0) const SizedBox(height: 4),
+            _cardPriceRow(
+              AppStrings.minimumPaymentLabel,
+              CurrencyFormatter.format(minimumPayment!),
+            ),
+          ],
+          if (discount > 0 ||
+              (minimumPayment != null && minimumPayment! > 0)) ...[
             const SizedBox(height: AppSpacing.sm),
             const Divider(height: 1, color: Color(0xFFE5E7EB)),
             const SizedBox(height: AppSpacing.sm),

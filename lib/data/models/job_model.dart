@@ -3,6 +3,7 @@ import 'package:yb_staff_app/domain/entities/job.dart';
 import 'package:yb_staff_app/data/models/hourly_details_model.dart';
 import 'package:yb_staff_app/data/models/hourly_report_model.dart';
 import 'package:yb_staff_app/data/models/invoice_summary_model.dart';
+import 'package:yb_staff_app/presentation/providers/catalog_provider.dart';
 
 class JobModel {
   const JobModel({
@@ -91,6 +92,16 @@ class JobModel {
     final customer = json['customer'];
     final customerMap =
         customer is Map<String, dynamic> ? customer : <String, dynamic>{};
+    final estimatedItems = _parseItems(json['estimated_items']);
+    final finalItems = _parseItems(json['final_items']);
+    final services = collectServiceTypes(
+      baseServices: _parseStringList(json['service_types']),
+      primaryService: _parseString(json['service_type']),
+      itemServiceTypes: [
+        ...estimatedItems.map((e) => e.serviceType),
+        ...finalItems.map((e) => e.serviceType),
+      ],
+    );
 
     return JobModel(
       id: _parseInt(json['id']) ?? 0,
@@ -104,9 +115,9 @@ class JobModel {
       whatsappUrl: _parseString(customerMap['whatsapp_url']),
       scheduledAt: _parseDate(json['schedule_at']) ?? DateTime.now(),
       status: _parseString(json['status']) ?? 'assigned',
-      items: _parseItems(json['estimated_items']),
-      finalItems: _parseItems(json['final_items']),
-      services: _parseStringList(json['service_types']),
+      items: estimatedItems,
+      finalItems: finalItems,
+      services: services,
       region: _parseString(json['region']),
       power: _parseString(json['electricity_power']),
       discount: _parseDouble(json['discount_amount']) ?? 0.0,

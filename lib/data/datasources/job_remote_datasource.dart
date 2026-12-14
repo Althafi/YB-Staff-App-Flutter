@@ -53,6 +53,27 @@ class JobRemoteDataSource {
     }
   }
 
+  Map<String, dynamic> _buildFinalItemsBody(
+    List<Map<String, dynamic>> finalItems, {
+    String? notes,
+    String? discountType,
+    double discountValue = 0,
+    double downPayment = 0,
+  }) {
+    final body = <String, dynamic>{
+      'final_items': finalItems,
+      'items': finalItems,
+      // Always send discount_type/discount_value so clearing a prior discount resets it on BE.
+      'discount_type': discountType,
+      'discount_value': discountType == null
+          ? 0
+          : (discountValue % 1 == 0 ? discountValue.toInt() : discountValue),
+    };
+    if (notes != null && notes.isNotEmpty) body['notes'] = notes;
+    if (downPayment >= 0) body['down_payment'] = downPayment.toInt();
+    return body;
+  }
+
   /// POST /final-items — submit item akhir & tandai pekerjaan selesai
   Future<void> submitFinalItems(
     int jobId,
@@ -62,14 +83,13 @@ class JobRemoteDataSource {
     double discountValue = 0,
     double downPayment = 0,
   }) async {
-    final body = <String, dynamic>{
-      'final_items': finalItems,
-      'items': finalItems,
-    };
-    if (notes != null && notes.isNotEmpty) body['notes'] = notes;
-    if (discountType != null) body['discount_type'] = discountType;
-    if (discountValue > 0) body['discount_value'] = discountValue.toInt();
-    if (downPayment >= 0) body['down_payment'] = downPayment.toInt();
+    final body = _buildFinalItemsBody(
+      finalItems,
+      notes: notes,
+      discountType: discountType,
+      discountValue: discountValue,
+      downPayment: downPayment,
+    );
     await _apiClient.post(
       ApiConstants.myJobFinalItems(jobId),
       body: body,
@@ -86,14 +106,13 @@ class JobRemoteDataSource {
     double discountValue = 0,
     double downPayment = 0,
   }) async {
-    final body = <String, dynamic>{
-      'final_items': finalItems,
-      'items': finalItems,
-    };
-    if (notes != null && notes.isNotEmpty) body['notes'] = notes;
-    if (discountType != null) body['discount_type'] = discountType;
-    if (discountValue > 0) body['discount_value'] = discountValue.toInt();
-    if (downPayment >= 0) body['down_payment'] = downPayment.toInt();
+    final body = _buildFinalItemsBody(
+      finalItems,
+      notes: notes,
+      discountType: discountType,
+      discountValue: discountValue,
+      downPayment: downPayment,
+    );
     await _apiClient.put(
       ApiConstants.myJobFinalItems(jobId),
       body: body,

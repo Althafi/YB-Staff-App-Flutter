@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import 'package:yb_staff_app/domain/entities/job.dart';
 import 'package:yb_staff_app/domain/repositories/job_repository.dart';
 import 'package:yb_staff_app/domain/entities/job_item.dart';
 import 'package:yb_staff_app/presentation/providers/auth_provider.dart';
+import 'package:yb_staff_app/presentation/providers/catalog_provider.dart';
 
 // Toggle to run with mock data (no backend needed)
 const bool useMockData = false;
@@ -155,29 +157,56 @@ class JobsNotifier extends AutoDisposeFamilyAsyncNotifier<List<Job>, DateTime> {
         }).toList();
 
         final subtotalPrice = updatedFinalItems.fold(0.0, (sum, item) => sum + item.subtotal);
-        double finalTotalPrice = subtotalPrice;
-        if (discountType == 'percentage') {
-          finalTotalPrice = subtotalPrice - (subtotalPrice * discountValue / 100);
-        } else if (discountType == 'nominal') {
-          finalTotalPrice = subtotalPrice - discountValue;
+        double discountAmount = 0.0;
+        if (discountType == 'percentage' && discountValue > 0) {
+          discountAmount = subtotalPrice * discountValue.clamp(0, 100) / 100;
+        } else if (discountType == 'nominal' && discountValue > 0) {
+          discountAmount = discountValue;
         }
-        if (finalTotalPrice < 0) finalTotalPrice = 0.0;
+        discountAmount = discountAmount.clamp(0.0, subtotalPrice).toDouble();
+        final payableBeforeMinimum =
+            (subtotalPrice - discountAmount).clamp(0.0, double.infinity).toDouble();
 
-        // Optimistic: status → waitingFinalItems and apply finalItems
+        // Optimistic: status → waitingFinalItems and sync all pricing fields
         final current = state.valueOrNull ?? [];
         state = AsyncData(
           current
-              .map((j) => j.id == jobId
-                  ? j.copyWith(
-                      status: JobStatus.waitingFinalItems,
-                      finalItems: updatedFinalItems,
-                      subtotalPrice: subtotalPrice,
-                      finalTotalPrice: finalTotalPrice,
-                      notes: notes ?? j.notes,
-                      discountType: discountType ?? j.discountType,
-                      discountValue: discountValue,
-                    )
-                  : j)
+              .map((j) {
+                if (j.id != jobId) return j;
+                final minPay = (j.minimumPayment != null && j.minimumPayment! > 0)
+                    ? j.minimumPayment!
+                    : 0.0;
+                final finalTotalPrice = minPay > 0
+                    ? math.max(payableBeforeMinimum, minPay)
+                    : payableBeforeMinimum;
+                final effectiveDownPayment =
+                    downPayment >= 0 ? downPayment : j.downPayment;
+                final isPaid = j.invoiceSummary?.isPaid ?? false;
+                final outstandingBalance = isPaid
+                    ? 0.0
+                    : (finalTotalPrice - effectiveDownPayment)
+                        .clamp(0.0, double.infinity)
+                        .toDouble();
+                return j.copyWith(
+                  status: JobStatus.waitingFinalItems,
+                  finalItems: updatedFinalItems,
+                  services: collectServiceTypes(
+                    baseServices: j.services,
+                    itemServiceTypes:
+                        updatedFinalItems.map((e) => e.serviceType),
+                  ),
+                  subtotalPrice: subtotalPrice,
+                  discount: discountAmount,
+                  discountType: discountType,
+                  clearDiscountType: discountType == null,
+                  discountValue: discountType == null ? 0.0 : discountValue,
+                  finalTotalPrice: finalTotalPrice,
+                  grandTotal: finalTotalPrice,
+                  downPayment: effectiveDownPayment,
+                  outstandingBalance: outstandingBalance,
+                  notes: notes ?? j.notes,
+                );
+              })
               .toList(),
         );
         ref.invalidateSelf();

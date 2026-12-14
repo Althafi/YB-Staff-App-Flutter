@@ -9,6 +9,7 @@ abstract final class AppStrings {
   static const String failedLoadData = 'Gagal memuat data';
   static const String lunas = 'Lunas';
   static const String totalFinal = 'Total Akhir';
+  static const String minimumPaymentLabel = 'Minimum Pembayaran';
   static const String downPaymentLabel = 'Uang Muka (DP)';
   static const String remainingBill = 'Sisa Tagihan';
   static const String subtotalLabel = 'Subtotal';
